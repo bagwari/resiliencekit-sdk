@@ -1,25 +1,71 @@
 name: Publish SDK to npm
 
 on:
-  release:
-    types: [published] # Runs when you publish a GitHub Release
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch: # Enables the manual "Run workflow" button in GitHub UI
+    inputs:
+      bump:
+        description: 'Version bump type (for manual runs)'
+        required: true
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - prerelease
 
 permissions:
-  contents: read
-  id-token: write # Required for npm Trusted Publishing (OIDC)
+  contents: write
+  id-token: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Needed for git push and release notes
 
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
+          registry-url: 'https://npmjs.org'
 
       - run: npm ci
       - run: npm run build
       - run: npm test
-      - run: npm publish --access public --provenance
+
+      # Only runs when triggered manually from GitHub UI
+      - name: Bump version and push tag
+        id: bump
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
+          if [ "${{ inputs.bump }}" == "prerelease" ]; then
+            NEW_TAG=$(npm version prerelease --preid=beta)
+          else
+            NEW_TAG=$(npm version ${{ inputs.bump }})
+          fi
+          git push origin HEAD --follow-tags
+          echo "tag=$NEW_TAG" >> $GITHUB_OUTPUT
+
+      - name: Publish to npm
+        env:
+          RELEASE_TAG: ${{ steps.bump.outputs.tag || github.ref_name }}
+        run: |
+          if [[ "$RELEASE_TAG" == *"-"* ]]; then
+            npm publish --access public --provenance --tag next
+          else
+            npm publish --access public --provenance
+          fi
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.bump.outputs.tag || github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.bump.outputs.tag || github.ref_name, '-') }}
